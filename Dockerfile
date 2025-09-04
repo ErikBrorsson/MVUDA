@@ -23,11 +23,18 @@ RUN conda clean --all
 # Install MMCV
 RUN pip install mmcv==2.1.0 -f https://download.openmmlab.com/mmcv/dist/cu118/torch2.1/index.html
 
+# RUN pip install --upgrade setuptools
+# RUN pip install lapx
+
+RUN pip install "setuptools<81" "numpy<2"
+RUN pip install "ipykernel"
+
 # Install MMSegmentation
 COPY . /mvuda
 WORKDIR /mvuda
 ENV FORCE_CUDA="1"
 RUN pip install -r requirements.txt
 
-RUN pip install torchvision
+# RUN pip install torchvision
+RUN pip install torchvision==0.16.0 -f https://download.pytorch.org/whl/cu118
 # RUN pip install --no-cache-dir -e .
