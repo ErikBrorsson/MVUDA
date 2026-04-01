@@ -8,7 +8,7 @@
     "pretrained": true,
     "dropview": true,
     "rom3d": true,
-    "epochs": 20,
+    "epochs": 0,
     "avgpool": true,
     "wildtrack2multiviewx": true,
     "varying_cls_thres": true,

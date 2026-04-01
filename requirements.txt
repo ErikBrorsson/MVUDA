@@ -19,4 +19,4 @@ efficientnet_pytorch
 timm==0.9.2
 imgaug==0.4.0
 
-matlabengine
+# matlabengine

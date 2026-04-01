@@ -58,6 +58,7 @@ class PerspTransDetector(nn.Module):
 
 
     def forward(self, imgs, proj_mats, config_dict, visualize=False):
+        print("inside model forward with visualize=", visualize)
         B, N, C, H, W = imgs.shape
         
         upsample_shape = config_dict['upsample_shape']
@@ -96,6 +97,7 @@ class PerspTransDetector(nn.Module):
                 subplt1 = fig.add_subplot(212, title="bev_features")                
                 subplt0.imshow(torch.norm(img_feature[0].detach(), dim=0).cpu().numpy())
                 subplt1.imshow(torch.norm(world_feature[0].detach(), dim=0).cpu().numpy())
+                print("saving img_and_bev_features_", i, ".jpg")
                 plt.savefig(f"img_and_bev_features_{i}.jpg")
                 plt.close(fig)
 
@@ -136,10 +138,25 @@ class PerspTransDetector(nn.Module):
             plt.savefig(f"iview_indicators.jpg")
             plt.close(fig)
             
-        map_result = self.map_classifier(world_features.to('cuda:0'))
+        map_features = world_features.to('cuda:0')
+        map_head_intermediates = []
+        for idx, layer in enumerate(self.map_classifier):
+            map_features = layer(map_features)
+            if visualize:
+                layer_name = layer.__class__.__name__.lower()
+                map_head_intermediates.append((idx, layer_name, map_features.detach().cpu()))
+
+        map_result = map_features
         map_result = F.interpolate(map_result, reducedgrid_shape, mode='bilinear')
 
         if visualize:
+            for idx, layer_name, feat in map_head_intermediates:
+                fig = plt.figure(figsize=(16,9))
+                subplt0 = fig.add_subplot(111, title=f"map_head_{idx}_{layer_name}")
+                subplt0.imshow(torch.norm(feat[0], dim=0).numpy())
+                plt.savefig(f"imap_head_{idx}_{layer_name}.jpg")
+                plt.close(fig)
+
             fig = plt.figure(figsize=(16,9))
             subplt0 = fig.add_subplot(111, title="map_result")
             subplt0.imshow(torch.norm(map_result[0].detach(), dim=0).cpu().numpy())

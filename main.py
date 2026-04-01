@@ -234,8 +234,8 @@ def main(args):
     print('Testing...')
     test_loss, (moda, modp, precision, recall, cls_thres_var), (moda_04, modp_04, precision_04, recall_04, cls_thres_fix) = trainer.test(test_loader, os.path.join(logdir, 'test.txt'),
                                                 test_set.gt_fpath, True, varying_cls_thres=args.varying_cls_thres)
-    trainer.test_ema(test_loader, os.path.join(logdir, 'test.txt'),
-                                                        test_set.gt_fpath, True, varying_cls_thres=args.varying_cls_thres)
+    # trainer.test_ema(test_loader, os.path.join(logdir, 'test.txt'),
+    #                                                     test_set.gt_fpath, True, varying_cls_thres=args.varying_cls_thres)
     max_moda = -1e10
     best_epoch = -1
 

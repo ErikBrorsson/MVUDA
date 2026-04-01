@@ -466,7 +466,7 @@ class PerspectiveTrainer(BaseTrainer):
                 with torch.no_grad():
                     config_dict = data_loader.dataset.dicts[dataset_name[0]]
 
-                    map_res, imgs_res, (world_features, img_features, view_indicator_list) = self.model(data, proj_mats, config_dict)
+                    map_res, imgs_res, (world_features, img_features, view_indicator_list) = self.model(data, proj_mats, config_dict, visualize=visualize)
                 if res_fpath is not None:
                     for cls_thres in cls_thres_array:
                         map_grid_res = map_res.detach().cpu().squeeze()
@@ -1595,6 +1595,7 @@ class UDATrainer(BaseTrainer):
         return losses / len(data_loader), precision_s.avg * 100
 
     def test(self, data_loader, res_fpath=None, gt_fpath=None, visualize=False, varying_cls_thres=False):
+        print("inside test with parameters visualize= and varying_cls_thresh=", visualize, varying_cls_thres)
         if varying_cls_thres:
             cls_thres_array = np.arange(0.05, 0.95, 0.05)
             all_res_list = {str(x): [] for x in cls_thres_array}
@@ -1609,8 +1610,9 @@ class UDATrainer(BaseTrainer):
             for batch_idx, (data, map_gt, imgs_gt, frame, proj_mats, _, _, _, _, dataset_name) in enumerate(data_loader):
                 with torch.no_grad():
                     config_dict = data_loader.dataset.dicts[dataset_name[0]]
+                    print("inside batch", batch_idx)
 
-                    map_res, imgs_res, (world_features, img_features, view_indicator_list) = self.model(data, proj_mats, config_dict)
+                    map_res, imgs_res, (world_features, img_features, view_indicator_list) = self.model(data, proj_mats, config_dict, visualize=visualize)
                 if res_fpath is not None:
                     for cls_thres in cls_thres_array:
                         map_grid_res = map_res.detach().cpu().squeeze()
@@ -1729,7 +1731,7 @@ class UDATrainer(BaseTrainer):
             for batch_idx, (data, map_gt, imgs_gt, frame, proj_mats, _, _, _, _, dataset_name) in enumerate(data_loader):
                 with torch.no_grad():
                     config_dict = data_loader.dataset.dicts[dataset_name[0]]
-                    map_res, imgs_res, (world_features, img_features, view_indicator_list) = self.model(data, proj_mats, config_dict)
+                    map_res, imgs_res, (world_features, img_features, view_indicator_list) = self.model(data, proj_mats, config_dict, visualize=visualize)
                 if res_fpath is not None:
                     map_grid_res = map_res.detach().cpu().squeeze()
                     v_s = map_grid_res[map_grid_res > self.cls_thres].unsqueeze(1)
