@@ -1,5 +1,7 @@
 import argparse
+import ast
 import os
+import re
 from pathlib import Path
 
 os.environ["OMP_NUM_THREADS"] = "1"
@@ -13,12 +15,17 @@ import torchvision.transforms as T
 import tqdm
 
 from multiview_detector.datasets import MultiviewX, Wildtrack, frameDataset
+from multiview_detector.evaluation.evaluate import evaluate
 from multiview_detector.utils.geometry import warp_features_pytorch
 
 STATUS_STYLES = {
     "tp": {"label": "TP", "color": (0, 200, 0)},
     "fn": {"label": "FN", "color": (0, 0, 255)},
     "fp": {"label": "FP", "color": (0, 165, 255)},
+}
+SINGLE_VIEW_STYLES = {
+    "gt": {"label": "GT", "color": (0, 200, 0), "filename_suffix": "gt"},
+    "pred": {"label": "Pred", "color": (0, 0, 255), "filename_suffix": "pred"},
 }
 
 
@@ -166,16 +173,75 @@ def display_cam_layout(img, view_indicator_list, dataset, dataset_name):
     return drawing
 
 
-def build_dataset(dataset_name):
+def read_target_cameras_from_result_log(result_fpath):
+    log_fpath = Path(result_fpath).with_name("test_log.txt")
+    if not log_fpath.exists():
+        return None
+    with open(log_fpath, "r", encoding="utf-8") as f:
+        lines = f.readlines()
+    if len(lines) < 2:
+        return None
+    try:
+        settings = ast.literal_eval(lines[1].strip())
+    except (ValueError, SyntaxError):
+        return None
+    trg_cams = settings.get("trg_cams")
+    if trg_cams in (None, "None", ""):
+        return None
+    return [int(x) for x in str(trg_cams).split(",")]
+
+
+def read_settings_from_result_log(result_dir):
+    log_fpath = Path(result_dir) / "test_log.txt"
+    if not log_fpath.exists():
+        raise FileNotFoundError(f"Could not find test_log.txt in {result_dir}")
+    with open(log_fpath, "r", encoding="utf-8") as f:
+        lines = f.readlines()
+    if len(lines) < 2:
+        raise ValueError(f"Malformed test_log.txt in {result_dir}")
+    try:
+        return ast.literal_eval(lines[1].strip()), lines
+    except (ValueError, SyntaxError) as exc:
+        raise ValueError(f"Could not parse settings from {log_fpath}") from exc
+
+
+def read_best_threshold_from_log_lines(log_lines):
+    best_section = False
+    for line in log_lines:
+        if "Best results" in line:
+            best_section = True
+            continue
+        if best_section and "cls_thres:" in line:
+            match = re.search(r"cls_thres:\s*([0-9.]+)", line)
+            if match:
+                return float(match.group(1))
+    raise ValueError("Could not find best cls_thres in test_log.txt")
+
+
+def resolve_result_file_and_dataset(result_dir=None, result_file=None, dataset_name=None):
+    if result_dir is not None:
+        settings, log_lines = read_settings_from_result_log(result_dir)
+        best_thres = read_best_threshold_from_log_lines(log_lines)
+        resolved_result_file = Path(result_dir) / f"test_{best_thres:.2f}.txt"
+        if not resolved_result_file.exists():
+            raise FileNotFoundError(f"Could not find {resolved_result_file}")
+        resolved_dataset = dataset_name or settings.get("dataset")
+        return str(resolved_result_file), resolved_dataset, best_thres
+    if result_file is None:
+        raise ValueError("Either result_dir or result_file must be provided")
+    return result_file, dataset_name, None
+
+
+def build_dataset(dataset_name, cameras=None):
     if dataset_name == "multiviewx":
         return frameDataset(
-            MultiviewX(os.path.expanduser("/data/MultiviewX"), cameras=[3, 4, 5]),
+            MultiviewX(os.path.expanduser("/data/MultiviewX"), cameras=cameras),
             False,
             T.Compose([T.Resize([270, 480]), T.ToTensor()]),
         )
     if dataset_name == "wildtrack":
         return frameDataset(
-            Wildtrack("/data/Wildtrack"),
+            Wildtrack("/data/Wildtrack", cameras=cameras),
             False,
             T.Compose([T.Resize([270, 480]), T.ToTensor()]),
         )
@@ -288,6 +354,53 @@ def draw_status_bboxes(img, cam, bbox_by_pos_cam, status_positions):
     return img
 
 
+def draw_single_color_markers(map_img, dataset, items, color):
+    for item in items:
+        worldgrid = item["worldgrid"]
+        grid_x, grid_y = map(int, worldgrid)
+        if dataset.base.indexing == "xy":
+            row = int(grid_y / dataset.grid_reduce)
+            col = int(grid_x / dataset.grid_reduce)
+        else:
+            row = int(grid_x / dataset.grid_reduce)
+            col = int(grid_y / dataset.grid_reduce)
+        center = (int(col * 3 + 1), int(row * 3 + 1))
+        cv2.circle(map_img, center, 5, color, -1)
+        cv2.circle(map_img, center, 7, (255, 255, 255), 1)
+    return map_img
+
+
+def draw_single_color_legend(img, label, color, count):
+    x0, y0 = 24, 1092
+    cv2.rectangle(img, (x0 - 10, y0 - 22), (x0 + 170, y0 + 44), (25, 25, 25), -1)
+    cv2.rectangle(img, (x0 - 10, y0 - 22), (x0 + 170, y0 + 44), (220, 220, 220), 1)
+    cv2.putText(img, "Status", (x0, y0), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
+    y = y0 + 24
+    cv2.rectangle(img, (x0, y - 10), (x0 + 12, y + 2), color, -1)
+    cv2.putText(
+        img,
+        f"{label}: {count}",
+        (x0 + 20, y),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.43,
+        (255, 255, 255),
+        1,
+        cv2.LINE_AA,
+    )
+    return img
+
+
+def draw_single_color_bboxes(img, cam, bbox_by_pos_cam, items, color):
+    for item in items:
+        pos_id = item["pos_id"]
+        bbox = bbox_by_pos_cam.get(pos_id, {}).get(cam)
+        if bbox is None:
+            continue
+        bbox = tuple(map(lambda x: int(x / 4), bbox))
+        cv2.rectangle(img, tuple(bbox[:2]), tuple(bbox[2:]), color, 1)
+    return img
+
+
 def build_view_indicators(dataset, imgs, proj_mats):
     view_indicator_list = []
     for cam in range(dataset.num_cam):
@@ -371,15 +484,90 @@ def render_frame_visualization(
     return img_comb
 
 
+def render_single_color_visualization(
+    dataset,
+    dataset_name,
+    imgs,
+    projm_img2bevred,
+    view_indicator_list,
+    bbox_by_pos_cam,
+    items,
+    label,
+    color,
+):
+    grid_size = list(map(lambda x: x * 3, dataset.reducedgrid_shape))
+    footer_height = 120
+    img_comb = np.zeros([1060 + footer_height, 1580, 3]).astype("uint8")
+    map_res = np.zeros(dataset.reducedgrid_shape)
+
+    for item in items:
+        worldgrid = item["worldgrid"]
+        i, j = (np.asarray(worldgrid) / dataset.grid_reduce).astype(int)
+        if dataset.base.indexing == "xy":
+            i, j = j, i
+        map_res[i, j] = 1
+
+    map_res = _traget_transform(
+        torch.from_numpy(map_res).unsqueeze(0).unsqueeze(0).float(),
+        dataset.map_kernel,
+    )
+    map_res = F.interpolate(map_res, grid_size).squeeze().numpy()
+    map_res = display_cam_layout(map_res, view_indicator_list, dataset, dataset_name)
+    map_res = np.uint8(map_res)
+    map_res = draw_single_color_markers(map_res, dataset, items, color)
+    map_res = cv2.putText(
+        map_res,
+        "Ground Plane",
+        (0, 25),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        1,
+        (87, 59, 233),
+        2,
+        cv2.LINE_AA,
+    )
+
+    img_comb[580 : 580 + grid_size[0], 500 : 500 + grid_size[1]] = map_res
+
+    for cam_i, cam in enumerate(dataset.cameras):
+        img = (imgs[cam_i].cpu().numpy().transpose([1, 2, 0]) * 255).astype("uint8")
+        img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+
+        proj_mat = torch.linalg.inv(projm_img2bevred[cam_i]).float().to("cuda:0").unsqueeze(0)
+        img = draw_bev_region_on_image(img, dataset.reducedgrid_shape, proj_mat, dataset_name)
+        img = draw_single_color_bboxes(img, cam, bbox_by_pos_cam, items, color)
+        img = cv2.putText(
+            img,
+            f"Camera {cam + 1}",
+            (0, 25),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1,
+            (87, 59, 233),
+            2,
+            cv2.LINE_AA,
+        )
+        i, j = cam // 3, cam % 3
+        img_comb[i * 290 : i * 290 + 270, j * 500 : j * 500 + 480] = img
+
+    img_comb = draw_single_color_legend(img_comb, label, color, len(items))
+    return img_comb
+
+
 def render_images(dataset_name, result_fpath, output_dir, pred=False):
-    dataset = build_dataset(dataset_name)
+    target_cameras = read_target_cameras_from_result_log(result_fpath)
+    dataset = build_dataset(dataset_name, cameras=target_cameras)
     output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    status_output_dir = output_dir / "status"
+    gt_pred_output_dir = output_dir / "gt_pred"
+    status_output_dir.mkdir(parents=True, exist_ok=True)
+    gt_pred_output_dir.mkdir(parents=True, exist_ok=True)
 
     bbox_by_pos_cam = dataset.base.read_pom()
     gt_by_frame = load_ground_truth_by_frame(dataset, dataset.gt_fpath)
     results = np.loadtxt(result_fpath, dtype=np.int64)
     results = np.atleast_2d(results)
+    recall, precision, moda, modp = evaluate(os.path.abspath(result_fpath), os.path.abspath(dataset.gt_fpath), dataset.base.__name__)
+    print(f"Using result file: {result_fpath}")
+    print(f"Evaluation: MODA {moda:.1f}%, MODP {modp:.1f}%, precision {precision:.1f}%, recall {recall:.1f}%")
 
     view_indicator_list = []
     for index in tqdm.tqdm(range(len(dataset))):
@@ -401,7 +589,7 @@ def render_images(dataset_name, result_fpath, output_dir, pred=False):
 
         res_map_grid = get_frame_predictions(results, frame, pred)
         status_positions = get_status_positions(dataset, frame, res_map_grid, gt_by_frame)
-        img_comb = render_frame_visualization(
+        img_status = render_frame_visualization(
             dataset,
             dataset_name,
             imgs,
@@ -412,9 +600,43 @@ def render_images(dataset_name, result_fpath, output_dir, pred=False):
             bbox_by_pos_cam,
             status_positions,
         )
+        gt_items = list(gt_by_frame.get(int(frame), {}).items())
+        gt_items = [{"worldgrid": worldgrid, "pos_id": pos_id} for worldgrid, pos_id in gt_items]
+        pred_positions = {
+            tuple(map(int, worldgrid)): worldgrid_to_pos(dataset, worldgrid)
+            for worldgrid in res_map_grid
+        }
+        pred_items = [{"worldgrid": worldgrid, "pos_id": pos_id} for worldgrid, pos_id in pred_positions.items()]
 
-        frame_output_path = output_dir / f"frame_{frame:04d}.jpg"
-        cv2.imwrite(str(frame_output_path), img_comb)
+        img_gt = render_single_color_visualization(
+            dataset,
+            dataset_name,
+            imgs,
+            projm_img2bevred,
+            view_indicator_list,
+            bbox_by_pos_cam,
+            gt_items,
+            SINGLE_VIEW_STYLES["gt"]["label"],
+            SINGLE_VIEW_STYLES["gt"]["color"],
+        )
+        img_pred = render_single_color_visualization(
+            dataset,
+            dataset_name,
+            imgs,
+            projm_img2bevred,
+            view_indicator_list,
+            bbox_by_pos_cam,
+            pred_items,
+            SINGLE_VIEW_STYLES["pred"]["label"],
+            SINGLE_VIEW_STYLES["pred"]["color"],
+        )
+
+        status_frame_path = status_output_dir / f"frame_{frame:04d}.jpg"
+        gt_frame_path = gt_pred_output_dir / f"frame_{frame:04d}_{SINGLE_VIEW_STYLES['gt']['filename_suffix']}.jpg"
+        pred_frame_path = gt_pred_output_dir / f"frame_{frame:04d}_{SINGLE_VIEW_STYLES['pred']['filename_suffix']}.jpg"
+        cv2.imwrite(str(status_frame_path), img_status)
+        cv2.imwrite(str(gt_frame_path), img_gt)
+        cv2.imwrite(str(pred_frame_path), img_pred)
 
 
 def parse_args():
@@ -424,13 +646,17 @@ def parse_args():
     parser.add_argument(
         "--dataset",
         choices=["wildtrack", "multiviewx"],
-        required=True,
+        default=None,
         help="Dataset used to interpret the result file.",
     )
-    parser.add_argument(
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument(
         "--result-file",
-        required=True,
-        help="Path to the detection result txt file.",
+        help="Path to a specific detection result txt file.",
+    )
+    group.add_argument(
+        "--result-dir",
+        help="Directory containing test_log.txt and test_*.txt files.",
     )
     parser.add_argument(
         "--output-dir",
@@ -447,4 +673,13 @@ def parse_args():
 
 if __name__ == "__main__":
     args = parse_args()
-    render_images(args.dataset, args.result_file, args.output_dir, pred=args.pred)
+    result_fpath, dataset_name, best_thres = resolve_result_file_and_dataset(
+        result_dir=args.result_dir,
+        result_file=args.result_file,
+        dataset_name=args.dataset,
+    )
+    if dataset_name is None:
+        raise ValueError("Dataset could not be inferred; pass --dataset explicitly.")
+    if best_thres is not None:
+        print(f"Selected best cls_thres from log: {best_thres:.2f}")
+    render_images(dataset_name, result_fpath, args.output_dir, pred=args.pred)
